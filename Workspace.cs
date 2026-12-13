@@ -18,10 +18,11 @@ public sealed partial class Converter
     readonly Dictionary<Control,FieldBox> fields=new Dictionary<Control,FieldBox>();
     readonly List<Action> positions=new List<Action>();
     Panel[] pages;
-    Label ratio, rule, values, note, path, heading;
+    Label ratio, note, path, heading, writeHint;
+    readonly FormulaView formulaView=new FormulaView();
     float zoom=1;
     int pageIndex=-1, bodyWidth, bodyHeight, appWidth, gutter, gap, leftWidth, rightWidth, blockHeight, bandHeight, formWidth, actionWidth;
-    bool ready, layingOut;
+    bool ready, layingOut, compact;
 
     Font Face(int px, bool bold=false)
     {
@@ -64,7 +65,7 @@ public sealed partial class Converter
     }
     void CreateWorkspace()
     {
-        Text="鼠标灵敏度转换 · 0.3";
+        Text="鼠标灵敏度转换 · "+Release;
         Font=Face(14); ForeColor=Design.Ink; BackColor=Design.Canvas;
         AutoScaleMode=AutoScaleMode.None;
         StartPosition=FormStartPosition.CenterScreen;
@@ -76,11 +77,12 @@ public sealed partial class Converter
         };
         var brand=Add(header,new Badge("brand"));
         var name=Words(header,"鼠标灵敏度转换",Design.Ink);
-        var version=Words(header,"v0.3",Design.Hint);
+        var version=Words(header,"v"+Release,Design.Hint);
         positions.Add(delegate {
-            At(brand,gutter,15,38,38);
-            At(name,gutter+49,12,157,44,20,true);
-            At(version,gutter+205,16,56,39,13);
+            int shift=compact?5:0;
+            At(brand,gutter,15-shift,38,38);
+            At(name,gutter+49,12-shift,157,44,20,true);
+            At(version,gutter+205,16-shift,56,39,13);
         });
         pages=new Panel[]{convert,library,history};
         var titles=new[]{"灵敏度换算","游戏实测","游戏记录"};
@@ -92,66 +94,69 @@ public sealed partial class Converter
             item.Navigation=true;
             positions.Add(delegate {
                 int step=appWidth<820?120:137;
-                At(item,appWidth-gutter-(3-index)*step,14,step-5,40,14,item.Selected);
+                At(item,appWidth-gutter-(3-index)*step,compact?9:14,step-5,40,appWidth<820?14:15,item.Selected);
             });
         }
         Add(shell,viewport).AutoScroll=true;
         foreach(Panel panel in pages)Add(viewport,panel).Visible=false;
         MakeConversionPage();
         MakeLibraryPage();
+        MakeQuickPanel();
         MakeFooter();
+        SetupPicker();
         ConnectEditor();
         history.UseRequested+=UseProfile;
+        history.DeleteRequested+=RequestDelete;
+        history.SelectionChanged+=CancelDelete;
         history.EditRequested+=delegate(GameProfile p){
             if(pending!=null)return;
             measureFor=-1;
             FillEditor(p);
             SelectPage(1);
-            status.Text="已载入记录，复测成功后会更新原记录。";
+            status.Text="已载入记录。请核对游戏设置，再选择测量方式。";
         };
-        shell.Resize+=delegate{Arrange();};
+        shell.Resize+=delegate{ClosePicker();Arrange();};
     }
 
-    void MakeFooter()
-    {
-        Add(shell,bottom);
-        path=Words(bottom,"配置文件    "+store.FilePath,Design.Hint);
-        tips.SetToolTip(path,store.FilePath);
-        Add(bottom,footer);
-        footer.AutoEllipsis=true;footer.TextAlign=ContentAlignment.MiddleLeft;
-        footer.UseMnemonic=false;footer.ForeColor=Design.Accent;footer.Visible=false;
-        footer.TextChanged+=delegate{
-            notice.Stop();
-            bool has=footer.Text.Length>0;
-            footer.Visible=has;
-            path.Visible=!has;
-            if(has)notice.Start();
-        };
-        notice.Tick+=delegate{notice.Stop();footer.Text="";};
-        var open=ButtonFor(bottom,"打开目录","folder",OpenFolder);
-        open.Link=true;
-        tips.SetToolTip(open,store.FilePath);
-        positions.Add(delegate{
-            At(path,gutter+1,0,appWidth-2*gutter-128,43,12);
-            At(footer,gutter+1,0,appWidth-2*gutter-128,43,13);
-            At(open,appWidth-gutter-110,4,110,34,13);
-        });
-    }
     void SelectPage(int index)
     {
-        if(pending!=null && index!=1)return;
-        for(int i=0;i<3;i++){
-            nav[i].Selected=i==index;
-            nav[i].Invalidate();
-            if(i!=index)pages[i].Visible=false;
+        if(pending!=null)return;
+        ClosePicker();
+        if(index!=0)CloseQuick();
+        CancelDelete();
+        if(pageIndex==1 && index!=1 && measureFor>=0)
+        {
+            measureFor=-1;
+            status.Text="核对左侧设置，选择一种测量方式。";
         }
-        pageIndex=index;
-        viewport.AutoScrollPosition=Point.Empty;
-        pages[index].Visible=true;
-        Arrange();
+        viewport.SuspendLayout();
+        try
+        {
+            pageIndex=index;
+            UpdateFooter();
+            viewport.AutoScrollPosition=Point.Empty;
+            for(int i=0;i<pages.Length;i++)
+            {
+                nav[i].Selected=i==index;
+                nav[i].Invalidate();
+            }
+            // Size the incoming page at the current DPI before making it visible.
+            Arrange();
+            pages[index].Visible=true;
+            for(int i=0;i<pages.Length;i++)
+                if(i!=index)pages[i].Visible=false;
+        }
+        finally{viewport.ResumeLayout(true);}
+        pages[index].Invalidate(true);
     }
     protected override bool ProcessCmdKey(ref Message m,Keys keys)
     {
+        if(HandlePickerKey(keys))return true;
+        if(keys==Keys.Escape && deleting!=null)
+        {
+            CancelDelete();
+            return true;
+        }
         if(keys==(Keys.Control|Keys.F) && pending==null)
         {
             SelectPage(2);
@@ -171,14 +176,21 @@ public sealed partial class Converter
         var area=Screen.FromControl(this).WorkingArea;
         MinimumSize=new Size(Math.Min(Px(710),area.Width),Math.Min(Px(500),area.Height));
         ClientSize=new Size(Math.Min(Px(948),area.Width-Px(40)),Math.Min(Px(682),area.Height-Px(54)));
+        // CreateGraphics can create the handle and center the form at the
+        // default size. Center once more using the final non-client bounds.
+        StartPosition=FormStartPosition.Manual;
+        Size=new Size(Math.Min(Width,area.Width),Math.Min(Height,area.Height));
+        Location=new Point(area.X+(area.Width-Width)/2,area.Y+(area.Height-Height)/2);
         ready=true;
         Arrange();
     }
     void ChangeDpi(int dpi)
     {
         if(!ready||dpi<96||dpi>768)return;
+        ClosePicker();
         zoom=dpi/96f;
-        MinimumSize=new Size(Px(710),Px(500));
+        var area=Screen.FromControl(this).WorkingArea;
+        MinimumSize=new Size(Math.Min(Px(710),area.Width),Math.Min(Px(500),area.Height));
         Arrange();
     }
     void Arrange()
@@ -191,27 +203,30 @@ public sealed partial class Converter
             int w=shell.ClientSize.Width,h=shell.ClientSize.Height;
             appWidth=(int)(w/zoom);
             gutter=Math.Max(appWidth<815?16:26,(appWidth-1110)/2);
-            header.SetBounds(0,0,w,Px(68));
+            compact=h<Px(610);
+            int headerHeight=Px(compact?58:68);
+            header.SetBounds(0,0,w,headerHeight);
             bottom.SetBounds(0,h-Px(44),w,Px(44));
-            viewport.SetBounds(0,Px(68),w,Math.Max(20,h-Px(112)));
+            viewport.SetBounds(0,headerHeight,w,Math.Max(20,h-headerHeight-Px(44)));
             int available=(int)(viewport.Height/zoom);
-            int margin=available<550?12:22;
-            bool scrollY=available<485+margin;
+            int margin=compact?8:available<550?12:22;
+            bool scrollY=available<410+margin;
             int usable=appWidth-(scrollY?20:0);
-            int minimum=pageIndex==2?720:650;
+            int minimum=650;
             bodyWidth=Math.Max(minimum,usable-2*gutter);
-            bodyHeight=Math.Max(485,Math.Min(700,available-margin-(usable<minimum+2*gutter?20:0)));
+            bodyHeight=Math.Max(410,Math.Min(700,available-margin-(usable<minimum+2*gutter?20:0)));
             viewport.AutoScrollMinSize=new Size(Px(bodyWidth+gutter*2),Px(bodyHeight+margin));
             var pos=viewport.AutoScrollPosition;
             foreach(Panel page in pages)page.SetBounds(Px(gutter)+pos.X,Px(margin)+pos.Y,Px(bodyWidth),Px(bodyHeight));
-            gap=bodyHeight<520?12:17;
+            gap=compact?9:bodyHeight<520?12:17;
             int middle=bodyWidth<820?46:56;
             leftWidth=(bodyWidth-middle)/2;rightWidth=bodyWidth-leftWidth-middle;
-            blockHeight=215+(bodyHeight-485)/3;
-            bandHeight=95+(bodyHeight-485)/5;
+            blockHeight=compact?191+(bodyHeight-410)/4:215+(bodyHeight-485)/3;
+            bandHeight=compact?77+(bodyHeight-410)/5:95+(bodyHeight-485)/5;
             actionWidth=Math.Max(251,bodyWidth*34/100);
             formWidth=bodyWidth-actionWidth-gap;
             resultBand.Zoom=zoom;
+            formulaView.Zoom=zoom;
             foreach(Action position in positions)position();
             if(pageIndex==2)history.ArrangePage(zoom);
         }
@@ -219,6 +234,7 @@ public sealed partial class Converter
     }
     void DisposeDesign()
     {
+        ClosePicker();
         ready=false;notice.Dispose();tips.Dispose();
         foreach(var font in typefaces.Values)font.Dispose();
         typefaces.Clear();

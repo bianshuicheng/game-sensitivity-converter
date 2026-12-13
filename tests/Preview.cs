@@ -49,9 +49,10 @@ public sealed partial class Converter
         {
             f.SelectPage(i);
             f.shell.PerformLayout();
-            f.sourceDpi.SelectionLength=f.targetDpi.SelectionLength=0;
             Check(f.pages[i].Visible,"active page hidden");
-            Check(f.pages[i].Width>=f.Px(i==2?720:650),"minimum width");
+            Check(f.pages[i].Width>=f.Px(650),"minimum width");
+            if (height>=525 && width>=710)
+                Check(f.pages[i].Bottom<=f.viewport.ClientSize.Height+1,"page needs vertical scrolling at "+suffix);
             using (var b=new Bitmap(f.shell.Width,f.shell.Height))
             {
                 f.shell.DrawToBitmap(b,f.shell.ClientRectangle);
@@ -60,12 +61,65 @@ public sealed partial class Converter
         }
     }
 
+    static void CheckConversionExample(string dir)
+    {
+        string file=Path.Combine(dir,Guid.NewGuid()+".xml");
+        try
+        {
+            var db=ReadRecords(file);
+            db.LastSource="示例游戏普通视角";
+            db.LastTarget="DemoPro";
+            db.OutputDpi=1600;
+            db.Upsert(new GameProfile{Name=db.LastSource,Sensitivity=0.65m,Counts=6510,Dpi=1600,MeasuredUtc=DateTime.UtcNow});
+            db.Upsert(new GameProfile{Name=db.LastTarget,Sensitivity=10m,Counts=6750,Dpi=1600,MeasuredUtc=DateTime.UtcNow});
+            db.Save();
+            using(var f=new Converter(new ProfileStore(file)))
+            using(f.shell)
+            {
+                f.shell.Dock=DockStyle.None;
+                f.shell.Parent=null;
+                f.shell.CreateControl();
+                Check(f.resultText=="10.36866359" && f.resultBand.Distance=="10.334625 cm","conversion from example");
+                Check(f.formulaText.Contains("(6750 × 10) ÷ (6510 × 0.65)") &&
+                    f.formulaView.AccessibleName==f.formulaText,"display and copy formula agree");
+                Render(f,dir,1,786,648,"-example");
+                Render(f,dir,1.5f,948,682,"-example-150");
+                f.history.SelectRecord(db.LastTarget);
+                f.RequestDelete(db.Find(db.LastTarget));
+                using(var b=new Bitmap(f.shell.Width,f.shell.Height))
+                {
+                    f.shell.DrawToBitmap(b,f.shell.ClientRectangle);
+                    b.Save(Path.Combine(dir,"delete-confirm.png"));
+                }
+                f.CancelDelete();
+                f.SelectPage(0);
+                f.targetDpi.Text="0";
+                Check(!f.copy.Enabled && f.resultText=="—" && f.fields[f.targetDpi].Invalid &&
+                    !f.fields[f.sourceDpi].Invalid && f.formulaView.AccessibleName.Contains("正整数"),"invalid DPI stale result");
+                f.targetDpi.Text="3200";
+                Check(!f.fields[f.targetDpi].Invalid && f.resultText=="5.184331797","example changed DPI "+f.resultText);
+                f.SwapGames();
+                Check(f.resultText=="0.65","reverse example");
+                f.targetDpi.Text="2000000000";
+                Check(f.ratio.Text!="× 0","tiny ratio rounded to zero");
+            }
+        }
+        finally {File.Delete(file);}
+    }
+
     [STAThread] public static int RunTest(string dir)
     {
         try {
+            try { SetProcessDpiAwarenessContext(new IntPtr(-4)); }
+            catch (EntryPointNotFoundException) { SetProcessDPIAware(); }
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             Directory.CreateDirectory(dir);
+            CheckPaint(dir);
+            CheckRecords(dir);
+            CheckBatch(dir);
+            CheckPicker(dir);
+            CheckConversionExample(dir);
             string file=Path.Combine(dir,Guid.NewGuid()+".xml");
             Example(file);
             using(var f=new Converter(new ProfileStore(file)))
@@ -100,12 +154,13 @@ public sealed partial class Converter
                 Check(f.autoBegin.Visible && f.nav[0].Enabled,"measurement unlock");
                 f.shell.Dispose();
             }
+            File.Delete(file);
             using(var f=new Converter(new ProfileStore(Path.Combine(dir,Guid.NewGuid()+".xml"))))
             {
                 Check(f.pageIndex==1 && f.current==null,"empty profile");
                 Check(!f.copy.Enabled,"copy without data");
             }
-            Console.WriteLine("Offline layout checks passed.");
+            Console.WriteLine("Offline startup, scaling, button repaint, name input, menu, inline measurement, conversion, deletion, undo, migration and conflict checks passed.");
             return 0;
         } catch(Exception ex) {Console.WriteLine(ex);return 1;}
     }

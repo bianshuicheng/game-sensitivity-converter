@@ -84,6 +84,48 @@ public sealed class ProfileStore
         return name != null && games.TryGetValue(name.Trim(), out profile) ? profile.Copy() : null;
     }
 
+    // Find and Profiles only expose copies, and Upsert replaces an entry rather
+    // than mutating it. Stage the selection and the index together until Save
+    // has successfully compared and replaced the on-disk XML.
+    internal void Commit(Action<ProfileStore> change)
+    {
+        if (!loaded) throw new InvalidOperationException("配置未成功载入，无法保存。");
+        var next = (ProfileStore)MemberwiseClone();
+        next.games = new Dictionary<string, GameProfile>(games, games.Comparer);
+        change(next);
+        next.Save();
+        Apply(next);
+    }
+
+    void Apply(ProfileStore next)
+    {
+        games = next.games;
+        LastSource = next.LastSource;
+        LastTarget = next.LastTarget;
+        OutputDpi = next.OutputDpi;
+        SpeedIndex = next.SpeedIndex;
+        SourcePlayDpi = next.SourcePlayDpi;
+        SourcePlaySensitivity = next.SourcePlaySensitivity;
+        loadedHash = next.loadedHash;
+    }
+
+    internal void Remove(string name)
+    {
+        if (name == null || !games.Remove(name.Trim()))
+            throw new InvalidOperationException("未找到要删除的游戏记录。");
+        if (String.Equals(LastSource, name.Trim(), StringComparison.OrdinalIgnoreCase))
+        {
+            LastSource = "";
+            SourcePlayDpi = 0;
+            SourcePlaySensitivity = 0;
+        }
+        if (String.Equals(LastTarget, name.Trim(), StringComparison.OrdinalIgnoreCase))
+        {
+            LastTarget = "";
+            OutputDpi = 800;
+        }
+    }
+
     public void Upsert(GameProfile profile)
     {
         if (profile == null || String.IsNullOrWhiteSpace(profile.Name))
@@ -179,14 +221,8 @@ public sealed class ProfileStore
                     }
                 }
             }
-            loadedHash = data == null || migrating ? null : Hash(data);
-            games = incoming.games;
-            LastSource = incoming.LastSource;
-            LastTarget = incoming.LastTarget;
-            OutputDpi = incoming.OutputDpi;
-            SpeedIndex = incoming.SpeedIndex;
-            SourcePlayDpi = incoming.SourcePlayDpi;
-            SourcePlaySensitivity = incoming.SourcePlaySensitivity;
+            incoming.loadedHash = data == null || migrating ? null : Hash(data);
+            Apply(incoming);
             loaded = true;
             if (migrating) Save();
         }

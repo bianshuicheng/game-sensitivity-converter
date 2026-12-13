@@ -1,8 +1,13 @@
 using System.Reflection;
 
-[assembly: AssemblyTitle("鼠标灵敏度转换 · 0.3")]
+[assembly: AssemblyTitle("鼠标灵敏度转换 · " + Converter.Release)]
 [assembly: AssemblyProduct("鼠标灵敏度转换")]
-[assembly: AssemblyDescription("自动选点、开镜测量与分圈匹配度")]
-[assembly: AssemblyVersion("0.3.0.0")]
-[assembly: AssemblyFileVersion("0.3.0.0")]
-[assembly: AssemblyInformationalVersion("0.3")]
+[assembly: AssemblyDescription("游戏灵敏度实测、换算和记录管理")]
+[assembly: AssemblyVersion(Converter.Release + ".0.0")]
+[assembly: AssemblyFileVersion(Converter.Release + ".0.0")]
+[assembly: AssemblyInformationalVersion(Converter.Release)]
+
+public sealed partial class Converter
+{
+    internal const string Release = "0.6";
+}

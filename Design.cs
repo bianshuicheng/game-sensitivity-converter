@@ -6,7 +6,8 @@ using System.Windows.Forms;
 internal static class Design
 {
     public static readonly Color Canvas = Color.FromArgb(244,247,250), Ink = Color.FromArgb(22,42,56),
-        Hint = Color.FromArgb(89,110,126), Accent = Color.FromArgb(8,127,115), Pale = Color.FromArgb(227,246,241),
+        Hint = Color.FromArgb(72,93,110), Accent = Color.FromArgb(6,118,106), Pale = Color.FromArgb(227,246,241),
+        Danger = Color.FromArgb(173,48,53),
         Line = Color.FromArgb(222,230,236), Cool = Color.FromArgb(242,247,249);
     public const TextFormatFlags Left = TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine |
         TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix;
@@ -65,12 +66,23 @@ internal static class Design
                 case "copy":
                     using(var r=Rounded(new RectangleF(8,8,13,13),2))g.DrawPath(p,r);
                     g.DrawLines(p,new[]{new Point(5,16),new Point(3,16),new Point(3,3),new Point(16,3),new Point(16,5)}); break;
+                case "trash":
+                    g.DrawLine(p,3,6,21,6);
+                    g.DrawLines(p,new[]{new Point(6,6),new Point(7,21),new Point(17,21),new Point(18,6)});
+                    g.DrawLines(p,new[]{new Point(9,6),new Point(9,3),new Point(15,3),new Point(15,6)});
+                    g.DrawLine(p,10,10,10,17);g.DrawLine(p,14,10,14,17);break;
+                case "undo":
+                    g.DrawLines(p,new[]{new Point(8,4),new Point(3,9),new Point(8,14)});
+                    g.DrawLine(p,3,9,15,9);g.DrawArc(p,10,9,10,10,-90,180);g.DrawLine(p,15,19,10,19);break;
+                case "plus":
+                    g.DrawLine(p,4,12,20,12);g.DrawLine(p,12,4,12,20);break;
                 case "play":g.FillPolygon(b,new[]{new Point(6,3),new Point(21,12),new Point(6,21)});break;
                 case "stop":g.FillRectangle(b,5,5,14,14);break;
                 case "folder":
                     g.DrawPolygon(p,new[]{new Point(2,5),new Point(10,5),new Point(12,7),new Point(22,7),new Point(22,20),new Point(2,20)});
                     g.DrawLine(p,2,10,22,10);break;
                 case "chevron":g.DrawLines(p,new[]{new Point(6,10),new Point(12,16),new Point(18,10)});break;
+                case "up":g.DrawLines(p,new[]{new Point(6,14),new Point(12,8),new Point(18,14)});break;
                 case "go":g.DrawLines(p,new[]{new Point(9,6),new Point(15,12),new Point(9,18)});break;
                 case "info":g.DrawEllipse(p,3,3,18,18);g.DrawLine(p,12,11,12,16);g.FillEllipse(b,10.8f,6.8f,2.4f,2.4f);break;
                 case "mouse":
@@ -126,8 +138,8 @@ internal class UiButton : Button
         Text=label;Primary=primary;
         if(action!=null) Click+=delegate{action();};
         FlatStyle=FlatStyle.Flat; FlatAppearance.BorderSize=0;
-        SetStyle(ControlStyles.UserPaint|ControlStyles.SupportsTransparentBackColor|ControlStyles.OptimizedDoubleBuffer|ControlStyles.ResizeRedraw,true);
-        BackColor=Color.Transparent;
+        SetStyle(ControlStyles.UserPaint|ControlStyles.Opaque|ControlStyles.AllPaintingInWmPaint|
+            ControlStyles.OptimizedDoubleBuffer|ControlStyles.ResizeRedraw,true);
         Cursor=Cursors.Hand;
     }
     protected override void OnMouseEnter(EventArgs e){base.OnMouseEnter(e);hovered=true;Invalidate();}
@@ -136,8 +148,23 @@ internal class UiButton : Button
     protected override void OnMouseUp(MouseEventArgs e){base.OnMouseUp(e);down=false;Invalidate();}
     protected override void OnPaint(PaintEventArgs e)
     {
-        if(Width<2 || Height<2)return;
         var g=e.Graphics;
+        // ButtonBase paints as an opaque control. A transparent brush cannot
+        // erase glyphs left by another button in the shared WinForms buffer.
+        g.Clear(Parent==null?Design.Canvas:Parent.BackColor);
+        if(Width<2 || Height<2)return;
+        if(Parent is ResultBand)
+        {
+            // The corners of the copy button sit over a gradient, not a solid fill.
+            var state=g.Save();
+            try
+            {
+                g.TranslateTransform(-Left,-Top);
+                using(var background=new PaintEventArgs(g,Bounds))
+                    InvokePaintBackground(Parent,background);
+            }
+            finally{g.Restore(state);}
+        }
         bool hot=Enabled&&hovered;
         Color fill=Color.White, edge=Color.FromArgb(206,219,225), ink=Design.Ink;
         if(Navigation || Link)
@@ -148,7 +175,12 @@ internal class UiButton : Button
         else if(Primary)
         {
             edge=Color.Transparent;ink=Color.White;
-            fill=Danger?Color.FromArgb(177,58,60):down?Color.FromArgb(0,85,75):hot?Color.FromArgb(8,108,96):Design.Accent;
+            fill=Danger?Design.Danger:down?Color.FromArgb(0,85,75):hot?Color.FromArgb(8,108,96):Design.Accent;
+        }
+        else if(Danger)
+        {
+            ink=Design.Danger;edge=hot?ink:Color.FromArgb(239,200,201);
+            fill=hot?Color.FromArgb(255,232,233):Color.FromArgb(255,248,248);
         }
         else if(Inverted)
         {
@@ -184,10 +216,38 @@ internal sealed class UiCombo : ComboBox
     public UiCombo()
     {
         DropDownStyle=ComboBoxStyle.DropDownList;
+        DrawMode=DrawMode.OwnerDrawFixed;
+        ItemHeight=Font.Height+2;
         FlatStyle=FlatStyle.Flat;
         SetStyle(ControlStyles.UserPaint|ControlStyles.ResizeRedraw|ControlStyles.OptimizedDoubleBuffer,true);
     }
+    protected override void OnFontChanged(EventArgs e)
+    {
+        base.OnFontChanged(e);
+        ItemHeight=Font.Height+2;
+    }
+    protected override void OnDrawItem(DrawItemEventArgs e)
+    {
+        e.DrawBackground();
+        if(e.Index>=0 && e.Index<Items.Count)
+            TextRenderer.DrawText(e.Graphics,GetItemText(Items[e.Index]),Font,
+                Rectangle.Inflate(e.Bounds,-4,0),e.ForeColor,Design.Left);
+        e.DrawFocusRectangle();
+    }
     protected override void OnSelectedIndexChanged(EventArgs e){base.OnSelectedIndexChanged(e);Invalidate();}
+    protected override void OnDropDown(EventArgs e)
+    {
+        int limit=Screen.FromControl(this).WorkingArea.Width-32;
+        int width=Width;
+        foreach(object item in Items)
+        {
+            int needed=TextRenderer.MeasureText(GetItemText(item),Font,new Size(8192,512),Design.Left).Width;
+            width=Math.Max(width,needed+SystemInformation.VerticalScrollBarWidth+Font.Height);
+            if(width>=limit)break;
+        }
+        DropDownWidth=Math.Min(limit,Math.Max(Width+2*Font.Height,width));
+        base.OnDropDown(e);
+    }
     protected override void OnPaint(PaintEventArgs e)
     {
         e.Graphics.Clear(BackColor);
@@ -200,7 +260,15 @@ internal sealed class FieldBox : Panel
     readonly Control input;
     readonly Panel clip;
     readonly ComboBox combo;
+    readonly UiButton arrow;
     float z=1;
+    bool fitting;
+    bool invalid;
+    public bool Invalid
+    {
+        get{return invalid;}
+        set{if(invalid!=value){invalid=value;Invalidate();}}
+    }
     public FieldBox(Control input)
     {
         this.input=input;
@@ -209,13 +277,25 @@ internal sealed class FieldBox : Panel
         Controls.Add(clip);clip.Controls.Add(input);
         combo=input as ComboBox;
         var edit=input as TextBox;
-        if(edit!=null)edit.BorderStyle=BorderStyle.None;
+        if(edit!=null){edit.BorderStyle=BorderStyle.None;edit.AutoSize=false;}
+        var name=input as GameNameBox;
+        if(name!=null)
+        {
+            arrow=new UiButton("",name.Toggle,false){Link=true,Glyph="chevron",
+                AccessibleName="展开"+name.AccessibleName+"记录",Cursor=Cursors.Hand};
+            Controls.Add(arrow);
+            arrow.GotFocus+=delegate{Invalidate();};
+            arrow.LostFocus+=delegate{Invalidate();};
+        }
         if(combo!=null)
         {
             combo.FlatStyle=FlatStyle.Flat;
             combo.MaxDropDownItems=10;
             combo.DropDown+=delegate{Invalidate();};
             combo.DropDownClosed+=delegate{Invalidate();};
+            combo.HandleCreated+=delegate{Fit(z);};
+            combo.FontChanged+=delegate{Fit(z);};
+            combo.VisibleChanged+=delegate{if(combo.Visible)Fit(z);};
         }
         input.ForeColor=Design.Ink;
         input.GotFocus+=delegate{Invalidate();};
@@ -225,6 +305,14 @@ internal sealed class FieldBox : Panel
         clip.Cursor=Cursor;
         clip.MouseDown+=Open;
         MouseDown+=Open;
+    }
+    public void ExpandArrow(bool expanded)
+    {
+        arrow.Selected=expanded;
+        arrow.Glyph=expanded?"up":"chevron";
+        arrow.AccessibleName=(expanded?"收起":"展开")+input.AccessibleName+"记录";
+        arrow.Invalidate();
+        Invalidate();
     }
     void Open(object sender, MouseEventArgs e)
     {
@@ -237,21 +325,37 @@ internal sealed class FieldBox : Panel
     public void Fit(float zoom)
     {
         z=zoom;
-        int left=(int)(12*z),right=combo==null?left:(int)(34*z);
-        int h=Math.Max(input.Font.Height,input.PreferredSize.Height);
+        if(fitting)return;
+        fitting=true;
+        try{FitInput();}
+        finally{fitting=false;}
+    }
+    void FitInput()
+    {
+        int left=(int)(12*z),right=arrow!=null?(int)(51*z):combo==null?left:(int)(34*z);
+        if(arrow!=null)
+        {
+            int inset=(int)Math.Round(4*z);
+            arrow.Zoom=z;
+            arrow.SetBounds(Width-(int)Math.Round(39*z),inset,(int)Math.Round(35*z),Math.Max(1,Height-2*inset));
+        }
         int inner=Math.Max(5,Width-left-right);
+        // Before handle creation ComboBox.Height can still refer to the
+        // system font. Measure at the current DPI before clipping the frame.
+        int h=combo==null?Math.Max(input.Font.Height+2,((TextBox)input).PreferredHeight):
+            Math.Max(combo.Font.Height,combo.PreferredHeight);
         if(combo!=null && !(combo is UiCombo))
         {
-            h=combo.Height;
-            int trim=Math.Max(2,(int)(2*z));
-            clip.SetBounds(left,(Height-h)/2+trim,inner,h-2*trim);
+            int trim=Math.Min(Math.Max(2,(int)(2*z)),Math.Max(0,(h-combo.Font.Height)/2));
             combo.SetBounds(-trim,-trim,inner+(int)(46*z),h);
+            clip.SetBounds(left,(Height-combo.Height)/2+trim,inner,Math.Max(combo.Font.Height,combo.Height-2*trim));
+            if(combo.IsHandleCreated && !combo.ContainsFocus && combo.SelectionLength>0)
+                combo.SelectionLength=0;
         }
         else
         {
-            int ch=combo==null?((TextBox)input).PreferredHeight:combo.Height;
-            clip.SetBounds(left,(Height-ch)/2,inner,ch);
-            input.SetBounds(0,0,inner,ch);
+            input.SetBounds(0,0,inner,h);
+            clip.SetBounds(left,(Height-input.Height)/2,inner,input.Height);
         }
         if(combo!=null)combo.DropDownWidth=Math.Max(Width,(int)(combo is UiCombo?252*z:120*z));
         Invalidate();
@@ -260,9 +364,13 @@ internal sealed class FieldBox : Panel
     {
         var g=e.Graphics;
         g.Clear(Parent==null?Color.White:Parent.BackColor);
-        bool active=input.Focused||(combo!=null&&combo.DroppedDown);
+        bool active=input.Focused||(combo!=null&&combo.DroppedDown)||(arrow!=null&&(arrow.Selected||arrow.Focused));
         Design.Box(g,new RectangleF(1,1,Width-2.4f,Height-2.4f),8*z,Color.White,
-            active?Design.Accent:Color.FromArgb(205,218,226),active?1.6f*z:Math.Max(1,z*.85f));
+            invalid?Design.Danger:active?Design.Accent:Color.FromArgb(205,218,226),
+            active||invalid?1.6f*z:Math.Max(1,z*.85f));
         if(combo!=null)Design.Glyph(g,"chevron",Design.Hint,Width-28*z,Height/2f-8*z,16*z);
+        if(arrow!=null)
+            using(var line=new Pen(Design.Line,Math.Max(1,z)))
+                g.DrawLine(line,Width-43*z,10*z,Width-43*z,Height-10*z);
     }
 }

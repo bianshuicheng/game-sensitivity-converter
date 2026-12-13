@@ -12,7 +12,8 @@ public sealed partial class Converter : Form
     static readonly int[] SpeedCaps = { 2, 8, 24 };
 
     readonly ProfileStore store;
-    readonly ComboBox source = MenuBox(), target = MenuBox(), speed = MenuBox();
+    readonly GameNameBox source = new GameNameBox(), target = new GameNameBox();
+    readonly ComboBox speed = MenuBox();
     readonly ComboBox viewMode = MenuBox(), startMode = MenuBox();
     readonly ViewKeyBox viewKey = new ViewKeyBox();
     Label settingCaption, sourceCaption, viewHint;
@@ -55,12 +56,7 @@ public sealed partial class Converter : Form
         catch (Exception ex) { error = ex.Message; }
         updating = true;
         RebuildChoices(store.LastSource, store.LastTarget);
-        SetDefaults(0); SetDefaults(1);
-        if (Selected(source) != null && store.SourcePlaySensitivity > 0)
-            sourceSetting.Text = store.SourcePlaySensitivity.ToString(Numbers);
-        if (Selected(source) != null && store.SourcePlayDpi > 0)
-            sourceDpi.Text = store.SourcePlayDpi.ToString(Numbers);
-        if (Selected(target) != null) targetDpi.Text = store.OutputDpi.ToString(Numbers);
+        RestoreInputs(true, true);
         speed.SelectedIndex = store.SpeedIndex;
         GameProfile latest = null;
         foreach (GameProfile p in store.Profiles)
@@ -69,22 +65,31 @@ public sealed partial class Converter : Form
         SelectPage(latest == null ? 1 : 0);
         updating = false;
         Recalculate();
-        if (error != null) footer.Text = error;
+        if (error != null)
+        {
+            loadFailed = true;
+            SaveIssue(error);
+            begin.Enabled = autoBegin.Enabled = countdownBegin.Enabled = false;
+            status.Text = "无法读取配置，暂时不能保存测量。请检查配置文件并重启。";
+            RefreshWriteHint();
+            Recalculate();
+        }
         StartLayout();
     }
 
     void ConnectEditor()
     {
-        source.SelectedIndexChanged += delegate { if (!updating) { SetDefaults(0); Changed(); } };
-        target.SelectedIndexChanged += delegate { if (!updating) { SetDefaults(1); Changed(); } };
+        source.TextChanged += delegate { GameNameChanged(0); };
+        target.TextChanged += delegate { GameNameChanged(1); };
         foreach (Control field in new Control[] { sourceSetting, sourceDpi, targetDpi })
             field.TextChanged += delegate { if (!updating) Changed(); };
         speed.Items.AddRange(new string[] { "慢   125 步/秒", "中   500 步/秒", "快   1500 步/秒" });
         speed.SelectedIndexChanged += delegate { if (!updating) dirty = true; };
         viewMode.Items.AddRange(new object[] { "普通视角", "开镜 · 长按", "开镜 · 按一下切换" });
-        startMode.Items.AddRange(new object[] { "自动选点（水平搜索）", "使用当前画面" });
+        startMode.Items.AddRange(new object[] { "自动选点", "使用当前画面" });
         viewMode.SelectedIndexChanged += delegate { SwitchView(); };
         startMode.SelectedIndexChanged += delegate { UpdateHint(); };
+        gameName.TextChanged += delegate { if (!fillingEditor) RefreshWriteHint(); };
     }
     void OpenFolder()
     {
@@ -97,32 +102,25 @@ public sealed partial class Converter : Form
     }
     void RebuildChoices(string first, string second)
     {
-        source.Items.Clear(); target.Items.Clear();
-        GameProfile[] profiles = store.Profiles;
-        foreach (GameProfile p in profiles)
-        {
-            source.Items.Add(p.Name); target.Items.Add(p.Name);
-        }
-        history.LoadProfiles(profiles);
-        Choose(source, first); Choose(target, second);
+        ClosePicker();
+        choices = store.Profiles;
+        history.LoadProfiles(choices);
+        source.Text = first ?? "";
+        target.Text = second ?? "";
+        source.MatchedName = SavedName(source);
+        target.MatchedName = SavedName(target);
     }
     void UseProfile(GameProfile p, int side)
     {
         if (p == null || pending != null) return;
         updating = true;
-        Choose(side == 0 ? source : target, p.Name);
+        GameBox(side).Text = p.Name;
         SetDefaults(side);
         updating = false;
         Changed();
         SelectPage(0);
         footer.Text = "已将「" + p.Name + "」设为" + (side == 0 ? "原游戏" : "目标游戏");
     }
-    void Choose(ComboBox box, string name)
-    {
-        GameProfile p = store.Find(name);
-        box.SelectedIndex = p == null ? -1 : box.Items.IndexOf(p.Name);
-    }
-    GameProfile Selected(ComboBox box) { return store.Find(box.SelectedItem as string); }
     static bool PositiveDecimal(TextBox field, out decimal n)
     {
         return decimal.TryParse(field.Text.Trim(), NumberStyles.AllowDecimalPoint, Numbers, out n) && n > 0;
@@ -135,39 +133,74 @@ public sealed partial class Converter : Form
     {
         GameProfile p = Selected(side == 0 ? source : target);
         if (side == 0) sourceSetting.Text = p == null ? "" : p.Sensitivity.ToString(Numbers);
-        (side == 0 ? sourceDpi : targetDpi).Text = p == null ? "" : p.Dpi.ToString(Numbers);
+        SetDpi(side == 0 ? sourceDpi : targetDpi, p == null ? "" : p.Dpi.ToString(Numbers));
     }
-    static string Summary(GameProfile p)
+    static void SetDpi(ComboBox box, string value)
     {
-        return p == null ? "暂无记录，点击「去实测」添加。" :
-            "实测灵敏度 " + p.Sensitivity.ToString(Numbers) + "  ·  " + p.Counts + " 步/圈";
+        box.Text = value;
+        if (box.IsHandleCreated && !box.ContainsFocus) box.SelectionLength = 0;
+    }
+    void RestoreInputs(bool first, bool second)
+    {
+        if (first)
+        {
+            SetDefaults(0);
+            if (Selected(source) != null && store.SourcePlaySensitivity > 0)
+                sourceSetting.Text = store.SourcePlaySensitivity.ToString(Numbers);
+            if (Selected(source) != null && store.SourcePlayDpi > 0)
+                SetDpi(sourceDpi, store.SourcePlayDpi.ToString(Numbers));
+        }
+        if (second)
+        {
+            SetDefaults(1);
+            if (Selected(target) != null) SetDpi(targetDpi, store.OutputDpi.ToString(Numbers));
+        }
+    }
+    static string Summary(GameProfile p, string text)
+    {
+        if (p == null) return String.IsNullOrWhiteSpace(text) ?
+            "输入游戏名，或点右侧箭头选记录" : "新游戏 · 按 Enter 打开实测设置";
+        return "实测灵敏度 " + p.Sensitivity.ToString(Numbers) + "  ·  " + p.Counts + " 步/圈";
     }
     void Changed() { dirty = true; Recalculate(); }
     void Recalculate()
     {
         GameProfile a = Selected(source), b = Selected(target);
-        sourceInfo.Text = Summary(a);
-        targetInfo.Text = Summary(b);
+        sourceInfo.Text = Summary(a, source.Text);
+        targetInfo.Text = Summary(b, target.Text);
+        UpdateSide(0, a);
+        UpdateSide(1, b);
         sourceCaption.Text = a != null && a.ViewMode != 0 ? "开镜灵敏度 / 倍率" : "当前灵敏度";
         resultBand.Caption = b != null && b.ViewMode != 0 ? "目标开镜灵敏度 / 倍率" : "目标灵敏度";
         current = null;
         resultText = "—";
-        if (a == null || b == null) formulaText = "选好两条实测记录后，这里会显示代入数值的公式。同一游戏更换 DPI 时，两侧可选择同一条记录。";
+        decimal s;
+        int d1, d2;
+        bool validSetting = PositiveDecimal(sourceSetting, out s);
+        bool validSourceDpi = PositiveDpi(sourceDpi, out d1);
+        bool validTargetDpi = PositiveDpi(targetDpi, out d2);
+        fields[sourceSetting].Invalid = a != null && !validSetting;
+        fields[sourceDpi].Invalid = a != null && !validSourceDpi;
+        fields[targetDpi].Invalid = b != null && !validTargetDpi;
+        if ((a == null && source.Text.Trim().Length > 0) || (b == null && target.Text.Trim().Length > 0))
+            formulaText = "新游戏需要先测量转身一圈的步数。点击对应卡片的「实测」，完成后会自动填入记录。";
+        else if (a == null || b == null) formulaText = choices.Length == 0 ?
+            "还没有游戏记录。输入游戏名称，点击「实测」开始。" :
+            "请先选择" + (a == null && b == null ? "原游戏和目标游戏" : a == null ? "原游戏" : "目标游戏") + "。只更换 DPI 时，两边选同一条记录即可。";
+        else if (!validSetting) formulaText = "原游戏的当前灵敏度要大于 0，例如 0.65。";
+        else if (!validSourceDpi || !validTargetDpi)
+            formulaText = (!validSourceDpi ? "原游戏" : "目标游戏") + "的鼠标 DPI 请填写正整数，例如 1600。";
         else
         {
-            decimal s;
-            int d1, d2;
-            if (!PositiveDecimal(sourceSetting, out s) || !PositiveDpi(sourceDpi, out d1) || !PositiveDpi(targetDpi, out d2))
-                formulaText = "请输入大于零的灵敏度和正整数 DPI。";
-            else try {
+            try {
                 current = Conversion.Calculate(a, b, s, d1, d2);
                 resultText = Conversion.Format(current.Sensitivity);
                 formulaText = current.Formula + "\r\n适用于转速与设置值成正比的游戏，按转身一圈的鼠标距离换算。" +
                     (a.ViewMode == 0 && b.ViewMode == 0 ? "" : "\r\n开镜倍率换算时，请保持各自实测时的基础灵敏度和倍镜不变。");
             } catch (ArgumentException ex) { formulaText = ex.Message; }
         }
-        RefreshResult();
-        swap.Enabled = copy.Enabled = copyFormula.Enabled = current != null && pending == null;
+        RefreshResult(a, b, s, d1, d2);
+        swap.Enabled = copy.Enabled = copyFormula.Enabled = current != null && pending == null && quickSide < 0;
     }
     void CopyText(string text)
     {
@@ -177,25 +210,41 @@ public sealed partial class Converter : Form
     void SwapGames()
     {
         if (current == null) return;
-        int oldSource = source.SelectedIndex;
+        string oldSource = source.Text;
         string oldDpi = sourceDpi.Text;
         decimal oldResult = current.Sensitivity;
         updating = true;
-        source.SelectedIndex = target.SelectedIndex;
-        target.SelectedIndex = oldSource;
-        sourceDpi.Text = targetDpi.Text;
-        targetDpi.Text = oldDpi;
+        source.Text = target.Text;
+        target.Text = oldSource;
+        SetDpi(sourceDpi, targetDpi.Text);
+        SetDpi(targetDpi, oldDpi);
         sourceSetting.Text = oldResult.ToString(Numbers);
         updating = false;
         Changed();
     }
     void EditFor(int side)
     {
+        if (pending != null || loadFailed) return;
+        bool keepSettings = quickSide == side;
+        CloseQuick();
         measureFor = side;
-        FillEditor(Selected(side == 0 ? source : target));
+        if (!keepSettings) LoadSideSettings(side);
         status.Text = "准备测量" + (side == 0 ? "原游戏" : "目标游戏") + "，保存后将用于本次换算。";
         SelectPage(1);
         gameName.Focus();
+    }
+    string EditorName()
+    {
+        return gameName.Text.Trim() + (viewMode.SelectedIndex > 0 ? GameProfile.ScopeSuffix : "");
+    }
+
+    void RefreshWriteHint()
+    {
+        if (writeHint == null) return;
+        bool existing = gameName.Text.Trim().Length > 0 && store.Find(EditorName()) != null;
+        writeHint.Text = loadFailed ? "配置不可用" : existing ? "复测将更新这条记录" : "另存为新记录";
+        writeHint.ForeColor = loadFailed ? Design.Danger : existing ? Color.FromArgb(149, 85, 18) : Design.Accent;
+        tips.SetToolTip(writeHint, existing ? "记录名称和视角已存在。如需保留原记录，请改名。" : "普通视角和开镜分别保存。");
     }
     void FillEditor(GameProfile p)
     {
@@ -216,6 +265,7 @@ public sealed partial class Converter : Form
         bool scoped = viewMode.SelectedIndex > 0;
         viewKey.Enabled = scoped && pending == null;
         settingCaption.Text = scoped ? "开镜灵敏度 / 倍率" : "游戏灵敏度";
+        RefreshWriteHint();
         UpdateHint();
         displayedMode = viewMode.SelectedIndex;
     }
@@ -230,6 +280,8 @@ public sealed partial class Converter : Form
             if (p != null && (p.ViewMode != 0) == scoped)
             {
                 measuredSetting.Text = p.Sensitivity.ToString(Numbers);
+                measuredDpi.Text = p.Dpi.ToString(Numbers);
+                startMode.SelectedIndex = p.UseCurrentStart ? 1 : 0;
                 if (scoped && ViewKeyBox.Allowed((Keys)p.ViewKey)) viewKey.Value = (Keys)p.ViewKey;
             }
             else measuredSetting.Clear();
@@ -241,11 +293,18 @@ public sealed partial class Converter : Form
 
     void ArmMeasurement(bool useAuto, bool countdown = false)
     {
-        if (pending != null) return;
+        if (pending != null || loadFailed) return;
+        ClosePicker();
+        if (quickSide >= 0) measureFor = quickSide;
         decimal s;
         int dpi;
         string name = gameName.Text.Trim();
-        if (name.Length == 0) { status.Text = "请输入正在测试的游戏名称。"; gameName.Focus(); return; }
+        if (name.Length == 0)
+        {
+            status.Text = "请输入正在测试的游戏名称。";
+            if (quickSide >= 0) GameBox(quickSide).Focus(); else gameName.Focus();
+            return;
+        }
         if (!PositiveDecimal(measuredSetting, out s) || !PositiveDpi(measuredDpi, out dpi))
         { status.Text = "测量需要正数灵敏度和正整数 DPI。"; return; }
         int mode = viewMode.SelectedIndex;
@@ -327,8 +386,10 @@ public sealed partial class Converter : Form
 
     void MeasurementCancelled(string reason)
     {
+        measureFor = -1;
         pending = null;
         LockMeasurement(false);
+        CloseQuick();
         status.Text = reason;
         footer.Text = reason;
         overlay.ShowResult(reason, false);
@@ -341,11 +402,13 @@ public sealed partial class Converter : Form
         viewMode.Enabled = startMode.Enabled = !locked;
         viewKey.Enabled = !locked && viewMode.SelectedIndex > 0;
         cancel.Enabled = locked;
-        nav[0].Enabled = nav[2].Enabled = !locked;
+        nav[0].Enabled = nav[1].Enabled = nav[2].Enabled = !locked;
+        from.Enabled = to.Enabled = quickMore.Enabled = quickClose.Enabled = !locked;
         cancel.Visible = locked;
         begin.Visible = autoBegin.Visible = countdownBegin.Visible = !locked;
         activity.Active = locked;
         activity.Invalidate();
+        if (quickSide >= 0) Arrange();
         Recalculate();
     }
     void SampleSaved(long counts)
@@ -354,46 +417,70 @@ public sealed partial class Converter : Form
         pending = null;
         if (p == null) return;
         p.Counts = counts; p.MeasuredUtc = DateTime.UtcNow;
-        string first = source.SelectedItem as string, second = target.SelectedItem as string;
-        bool newGame = store.Find(p.Name) == null;
-        try { store.Upsert(p); }
-        catch (Exception ex) { MeasurementCancelled("无法记录测量：" + ex.Message); return; }
+        string first = SavedName(source), second = SavedName(target);
+        GameProfile previous = store.Find(p.Name);
+        bool wasFirst = String.Equals(first, p.Name, StringComparison.OrdinalIgnoreCase);
+        bool wasSecond = String.Equals(second, p.Name, StringComparison.OrdinalIgnoreCase);
         bool setFirst = measureFor == 0 || (measureFor < 0 && first == null);
-        bool setSecond = measureFor == 1 || (measureFor < 0 && !setFirst && (second == null || newGame) &&
-            !String.Equals(first, p.Name, StringComparison.OrdinalIgnoreCase));
-        updating = true;
-        RebuildChoices(setFirst ? p.Name : first, setSecond ? p.Name : second);
-        if (setFirst || String.Equals(first, p.Name, StringComparison.OrdinalIgnoreCase)) SetDefaults(0);
-        if (setSecond) SetDefaults(1);
-        updating = false;
+        bool setSecond = measureFor == 1 || (measureFor < 0 && !setFirst && (second == null || previous == null) && !wasFirst);
+        // Only use defaults on the requested side. A remeasurement from history
+        // updates values that still match the old defaults, preserving overrides.
+        bool refreshFirst = measureFor < 0 && wasFirst && previous != null;
+        bool refreshSecond = measureFor < 0 && wasSecond && previous != null;
         measureFor = -1;
-        LockMeasurement(false);
-        dirty = true;
-        bool saved = SaveSettings();
         string summary = automaticDetails ?? (counts + " 步 / 圈");
-        status.Text = (saved ? "已保存 · " : "已测得 · ") + summary;
+        try
+        {
+            store.Commit(next => {
+                ReadSettings(next);
+                next.Upsert(p);
+                if (setFirst) next.LastSource = p.Name;
+                if (setSecond) next.LastTarget = p.Name;
+                if (setFirst || (refreshFirst && next.SourcePlaySensitivity == previous.Sensitivity))
+                    next.SourcePlaySensitivity = p.Sensitivity;
+                if (setFirst || (refreshFirst && next.SourcePlayDpi == previous.Dpi)) next.SourcePlayDpi = p.Dpi;
+                if (setSecond || (refreshSecond && next.OutputDpi == previous.Dpi)) next.OutputDpi = p.Dpi;
+            });
+        }
+        catch (Exception ex)
+        {
+            LockMeasurement(false);
+            status.Text = "未保存 · " + summary;
+            SaveIssue("测量未保存。" + ex.Message);
+            overlay.ShowResult("配置未写入磁盘，请查看主窗口。", false);
+            hideOverlay.Start();
+            return;
+        }
+        ExcludeRecreatedRecord(p.Name);
+        CloseQuick();
+        ApplyRecordChange(setFirst || refreshFirst, setSecond || refreshSecond);
+        history.SelectRecord(p.Name);
+        LockMeasurement(false);
+        status.Text = "已保存 · " + summary;
         if (p.AutoScore == 0) overlay.UpdateStatus("已完成测量", counts, 0, -1);
-        overlay.ShowResult(saved ? status.Text : "配置未写入磁盘，请查看主窗口。", saved);
+        overlay.ShowResult(status.Text, true);
         hideOverlay.Start();
-        if (saved) footer.Text = p.Name + "　" + summary;
-        if (current != null && (setFirst || setSecond || String.Equals(first, p.Name, StringComparison.OrdinalIgnoreCase) ||
-            String.Equals(second, p.Name, StringComparison.OrdinalIgnoreCase))) SelectPage(0);
-        else if (saved && current == null) footer.Text = "已保存 " + p.Name + "。可输入另一款游戏的名称，继续测量。";
+        footer.Text = p.Name + "　" + summary;
+        if (current != null && (setFirst || setSecond || wasFirst || wasSecond)) SelectPage(0);
+        else if (current == null) footer.Text = "已保存 " + p.Name + "。可输入另一款游戏的名称，继续测量。";
+    }
+    void ReadSettings(ProfileStore next)
+    {
+        decimal s;
+        int dpi;
+        next.LastSource = SavedName(source) ?? "";
+        next.LastTarget = SavedName(target) ?? "";
+        next.SourcePlaySensitivity = PositiveDecimal(sourceSetting, out s) ? s : 0;
+        next.SourcePlayDpi = PositiveDpi(sourceDpi, out dpi) ? dpi : 0;
+        if (PositiveDpi(targetDpi, out dpi)) next.OutputDpi = dpi;
+        else if (Selected(target) != null) next.OutputDpi = Selected(target).Dpi;
+        next.SpeedIndex = speed.SelectedIndex;
     }
     bool SaveSettings()
     {
-        if (!dirty) return true;
-        decimal s;
-        int dpi;
-        store.LastSource = source.SelectedItem as string ?? "";
-        store.LastTarget = target.SelectedItem as string ?? "";
-        store.SourcePlaySensitivity = PositiveDecimal(sourceSetting, out s) ? s : 0;
-        store.SourcePlayDpi = PositiveDpi(sourceDpi, out dpi) ? dpi : 0;
-        if (PositiveDpi(targetDpi, out dpi)) store.OutputDpi = dpi;
-        else if (Selected(target) != null) store.OutputDpi = Selected(target).Dpi;
-        store.SpeedIndex = speed.SelectedIndex;
-        try { store.Save(); dirty = false; footer.Text = "配置已保存。"; return true; }
-        catch (Exception ex) { footer.Text = "配置未写入磁盘：" + ex.Message; return false; }
+        if (!dirty || loadFailed) return true;
+        try { store.Commit(ReadSettings); dirty = false; SaveIssue(null); return true; }
+        catch (Exception ex) { SaveIssue("配置未写入磁盘。" + ex.Message); return false; }
     }
     protected override void WndProc(ref Message m)
     {
