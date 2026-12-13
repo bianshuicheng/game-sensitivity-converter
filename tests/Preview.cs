@@ -115,6 +115,8 @@ public sealed partial class Converter
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             Directory.CreateDirectory(dir);
+            CheckFeed(dir);
+            CheckUpdates(dir);
             CheckPaint(dir);
             CheckRecords(dir);
             CheckBatch(dir);

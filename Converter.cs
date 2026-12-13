@@ -398,6 +398,7 @@ public sealed partial class Converter : Form
 
     void LockMeasurement(bool locked)
     {
+        updateButton.Enabled = !locked;
         begin.Enabled = autoBegin.Enabled = countdownBegin.Enabled = gameName.Enabled = measuredSetting.Enabled = measuredDpi.Enabled = speed.Enabled = !locked;
         viewMode.Enabled = startMode.Enabled = !locked;
         viewKey.Enabled = !locked && viewMode.SelectedIndex > 0;
@@ -504,6 +505,7 @@ public sealed partial class Converter : Form
     {
         if (disposing)
         {
+            StopUpdateCheck();
             if (automatic != null) automatic.Dispose();
             if (measurement != null) measurement.Dispose();
             hideOverlay.Dispose();

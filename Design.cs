@@ -51,6 +51,9 @@ internal static class Design
         {
             switch(id)
             {
+                case "refresh":
+                    g.DrawArc(p,4,4,16,16,15,286);
+                    g.DrawLines(p,new[]{new Point(15,3),new Point(20,8),new Point(20,2)});break;
                 case "swap":
                     g.DrawLines(p,new[]{new Point(3,7),new Point(20,7),new Point(16,3)});
                     g.DrawLines(p,new[]{new Point(21,17),new Point(4,17),new Point(8,21)});break;

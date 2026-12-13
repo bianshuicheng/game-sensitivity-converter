@@ -259,6 +259,26 @@ public sealed class ProfileStore
         }
     }
 
+    // Snapshot the exact bytes that were loaded/saved, never a partial reserialization.
+    // A concurrent writer wins: do not restart with a stale in-memory selection.
+    internal void BackupForUpdate()
+    {
+        if (!loaded) throw new IOException("配置未成功载入，已暂停更新。");
+        byte[] data = ReadCurrent(FilePath);
+        if ((data == null ? null : Hash(data)) != loadedHash)
+            throw new IOException("游戏记录已在其他窗口更改，请重新打开程序后再更新。");
+        if (data == null) return;
+        string folder = Path.Combine(Path.GetDirectoryName(FilePath), "Backups");
+        Directory.CreateDirectory(folder);
+        string file = Path.Combine(folder, "profiles-v2-" + DateTime.Now.ToString("yyyyMMdd-HHmmss-fff",
+            System.Globalization.CultureInfo.InvariantCulture) + ".xml");
+        using (var stream = new FileStream(file, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+        {
+            stream.Write(data, 0, data.Length);
+            stream.Flush(true);
+        }
+    }
+
     void SaveWithLock()
     {
         byte[] current = ReadCurrent(FilePath);

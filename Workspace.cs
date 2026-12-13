@@ -77,12 +77,16 @@ public sealed partial class Converter
         };
         var brand=Add(header,new Badge("brand"));
         var name=Words(header,"鼠标灵敏度转换",Design.Ink);
-        var version=Words(header,"v"+Release,Design.Hint);
+        updateButton=ButtonFor(header,"","refresh",ManualUpdateCheck);
+        updateButton.Link=true;
+        promptTimer.Tick+=delegate{TryPromptUpdate();};
         positions.Add(delegate {
             int shift=compact?5:0;
             At(brand,gutter,15-shift,38,38);
             At(name,gutter+49,12-shift,157,44,20,true);
-            At(version,gutter+205,16-shift,56,39,13);
+            int free=appWidth-2*gutter-3*(appWidth<820?120:137)-210;
+            At(updateButton,gutter+205,17-shift,Math.Max(1,Math.Min(145,free)),34,13);
+            RefreshUpdateButton();
         });
         pages=new Panel[]{convert,library,history};
         var titles=new[]{"灵敏度换算","游戏实测","游戏记录"};

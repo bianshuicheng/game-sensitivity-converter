@@ -9,5 +9,5 @@ using System.Reflection;
 
 public sealed partial class Converter
 {
-    internal const string Release = "0.6";
+    internal const string Release = "0.7";
 }
