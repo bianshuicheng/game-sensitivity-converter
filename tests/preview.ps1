@@ -1,0 +1,11 @@
+$ErrorActionPreference = 'Stop'
+$root = Split-Path -Parent $PSScriptRoot
+$compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+$files = (Get-ChildItem -LiteralPath $root -Filter '*.cs' -File).FullName
+$outDir = Join-Path $root 'dist\preview'
+[void](New-Item -ItemType Directory -Force -Path $outDir)
+$program = Join-Path $outDir 'Preview.exe'
+& $compiler /nologo /warnaserror+ /codepage:65001 /platform:x64 /target:exe /main:Preview "/out:$program" $files "$PSScriptRoot\Preview.cs"
+if ($LASTEXITCODE -ne 0) { throw 'Preview compilation failed.' }
+& $program $outDir
+if ($LASTEXITCODE -ne 0) { throw 'Preview failed.' }

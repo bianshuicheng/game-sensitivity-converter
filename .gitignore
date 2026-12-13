@@ -1,0 +1,12 @@
+*.exe
+*.pdb
+*.user
+*.suo
+.vs/
+bin/
+obj/
+dist/
+CFST-Windows/
+profiles*.xml
+*.log
+*.tmp
