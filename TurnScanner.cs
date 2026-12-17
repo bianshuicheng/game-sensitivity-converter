@@ -66,19 +66,17 @@ internal sealed class TurnScanner
         throw new InvalidOperationException("无法获取画面，请尝试无边框窗口模式。");
     }
 
-    private SceneMatch ReadFrame(SceneMatcher reference, bool moving)
+    private SceneMatch ReadFrame(bool moving = false)
     {
         using (Bitmap frame = NextFrame())
         {
             if (frame.Width != width || frame.Height != height)
                 throw new InvalidOperationException("窗口尺寸已改变，请重新测量。");
-            SceneMatch result = reference.Match(frame, moving);
+            SceneMatch result = matcher.Match(frame, moving);
             Show(phase, Percent(result.Confidence));
             return result;
         }
     }
-
-    private SceneMatch ReadFrame() { return ReadFrame(matcher, false); }
 
     private SceneMatch Settled()
     {
@@ -112,162 +110,77 @@ internal sealed class TurnScanner
         session.Stop();
     }
 
-    private sealed class Landmark
+    // The current view gets the first chance. Search only after it fails,
+    // and stop at the first usable view without retracing the search path.
+    private bool PrepareStart()
     {
-        public int Position;
-        public double Merit, Scale;
-        public SceneMatcher View;
-        public bool Repeated;
-    }
-
-    // Compare a settled pair, then make a small known horizontal movement.
-    // A strong static HUD or an unmoving picture is not a valid landmark.
-    private Landmark Examine(double scale, List<Landmark> earlier)
-    {
-        int here = session.Position;
-        session.Stop();
-        session.Wait(120);
-        SceneMatcher view;
-        using (Bitmap frame = NextFrame())
-        {
-            if (width != 0 && (frame.Width != width || frame.Height != height))
-                throw new InvalidOperationException("游戏画面尺寸已改变，请重新测量。");
-            width = frame.Width;
-            height = frame.Height;
-            view = new SceneMatcher(frame, true, Zoomed);
-        }
-        bool keep = false;
-        try
-        {
-            if (!view.HasDetail) { Show(phase, 0); return null; }
-            session.Wait(70);
-            SceneMatch still = ReadFrame(view, false);
-            if (!still.Reliable || still.Confidence < 0.70 || Math.Abs(still.OffsetX) > 1.5 ||
-                Math.Abs(still.OffsetY) > 2.0) return null;
-
-            int probe = scale > 0 ? Math.Max(1, Math.Min(192, (int)Math.Round(10 / scale))) : 8;
-            for (int i = 0; i < 4; i++)
-            {
-                MoveExact(here + probe, Math.Min(speed, 500));
-                session.Wait(115);
-                SceneMatch moved = ReadFrame(view, true);
-                if (moved.Reliable && moved.Inliers >= 7 && Math.Abs(moved.OffsetX) >= 3 &&
-                    Math.Abs(moved.OffsetX) < width * 0.15 && Math.Abs(moved.OffsetY) <= height * 0.03)
-                {
-                    session.Wait(40);
-                    SceneMatch check = ReadFrame(view, true);
-                    if (!check.Reliable || check.Inliers < 7 ||
-                        Math.Abs(check.OffsetX - moved.OffsetX) > 0.75 ||
-                        Math.Abs(check.OffsetY - moved.OffsetY) > 1.5) return null;
-                    view.KeepMovingFeatures();
-                    var candidate = new Landmark {
-                        Position = here, View = view, Scale = Math.Abs(check.OffsetX) / probe,
-                        Merit = 0.20 * still.Confidence + 0.40 * Math.Min(moved.Confidence, check.Confidence)
-                            + 0.20 * Math.Min(1, check.Coverage / 0.58) + 0.20 * check.Inliers / 24.0
-                    };
-                    // Reject distant but visually interchangeable views. Compare
-                    // with the current (slightly displaced) picture as well, so
-                    // fixed overlays are excluded from the similarity check.
-                    if (earlier != null && earlier.Count > 0)
-                    {
-                        using (Bitmap frame = NextFrame())
-                            foreach (var other in earlier)
-                            {
-                                if ((here - other.Position) * other.Scale < width * 0.40) continue;
-                                SceneMatch duplicate = other.View.Match(frame);
-                                if (duplicate.Reliable && duplicate.Confidence > 0.76 &&
-                                    Math.Abs(duplicate.OffsetX - check.OffsetX) < width * 0.05)
-                                    other.Repeated = candidate.Repeated = true;
-                            }
-                    }
-                    keep = true;
-                    return candidate;
-                }
-                if (moved.Reliable && Math.Abs(moved.OffsetX) > width * 0.15) break;
-                probe *= 2;
-            }
-            return null;
-        }
-        finally { if (!keep) view.Dispose(); }
-    }
-
-    private SceneMatcher PickLandmark()
-    {
-        const int limit = 8;
-        int start = session.TimeMs;
+        const int maxChanges = 3;
         int spacing = Math.Min(160, speed);
-        double scale = 0;
-        var choices = new List<Landmark>();
-        try
+        Show("正在检查当前画面，请保持静止", -1);
+        session.Wait(350);
+        for (int change = 0; ; change++)
         {
-            for (int i = 0; i < limit && unchecked(session.TimeMs - start) < 18000; i++)
+            if (change > 0)
             {
-                Show("正在筛选起点 · 第 " + (i + 1) + " 处", -1);
-                int here = session.Position;
-                Landmark item = Examine(scale, choices);
-                if (item != null)
-                {
-                    choices.Add(item);
-                    scale = item.Scale;
-                    if (choices.Count >= 4 && choices.Exists(c => !c.Repeated)) break;
-                }
-                if (i + 1 == limit) break;
-                // Spread samples by a fraction of the visible scene when
-                // possible; on a blank wall use a bounded expanding sweep.
-                int cap = Math.Min(1050, speed);
-                if (scale > 0)
-                    spacing = Math.Min(cap, Math.Max(4, (int)(width * (0.29 + 0.057 * (i % 3)) / scale)));
-                else if (i > 0) spacing = Math.Min(cap, spacing + spacing / 2);
-                MoveExact(here + spacing, speed);
+                Show("画面细节不足，正在换点 " + change + "/" + maxChanges, -1);
+                MoveExact(session.Position + spacing, speed);
+                session.Wait(120);
+                spacing = Math.Min(speed, spacing + spacing / 2);
             }
-            choices.Sort((a, b) => b.Merit.CompareTo(a.Merit));
-            foreach (var choice in choices)
+            origin = session.Position;
+            using (Bitmap frame = NextFrame())
             {
-                if (choice.Repeated) continue;
-                Show("正在返回并复核选中的起点", -1);
-                MoveExact(choice.Position, speed);
-                session.Wait(130);
-                SceneMatch back = ReadFrame(choice.View, false);
-                if (!back.Reliable || Math.Abs(back.OffsetX) > width * 0.05 || Math.Abs(back.OffsetY) > 3)
-                    continue;
-                Landmark fresh = Examine(choice.Scale, null);
-                if (fresh == null) continue;
-                try
-                {
-                    MoveExact(fresh.Position, Math.Min(speed, 500));
-                    session.Wait(125);
-                    SceneMatch ready = ReadFrame(fresh.View, false);
-                    if (ready.Reliable && Math.Abs(ready.OffsetX) < 1.5 && Math.Abs(ready.OffsetY) < 2)
-                    {
-                        SceneMatcher selected = fresh.View;
-                        fresh.View = null;
-                        return selected;
-                    }
-                }
-                finally { if (fresh.View != null) fresh.View.Dispose(); }
+                if (change > 0 && (frame.Width != width || frame.Height != height))
+                    throw new InvalidOperationException("游戏画面尺寸已改变，请重新测量。");
+                width = frame.Width;
+                height = frame.Height;
+                matcher = new SceneMatcher(frame, true, Zoomed);
             }
-            throw new InvalidOperationException("未找到稳定、独特的起点。请换到有纹理的静止场景或手动测量。");
-        }
-        finally
-        {
-            session.Stop();
-            foreach (var item in choices) item.View.Dispose();
+            if (matcher.HasDetail && Calibrate()) return change > 0;
+            matcher.Dispose();
+            matcher = null;
+            if (!AutoPick)
+                throw new InvalidOperationException("当前画面缺少可跟踪的细节。请对准静止的建筑、地形，或选择「按需换点」。");
+            if (change == maxChanges)
+                throw new InvalidOperationException("附近没有稳定的起点。请换个方向或改用手动测量。");
         }
     }
 
-    private void Calibrate()
+    private bool Calibrate()
     {
-        Show("正在检查画面响应");
-        SceneMatch initial = Settled();
+        session.Wait(70);
+        SceneMatch initial = ReadFrame();
+        if (!initial.Reliable || initial.Confidence < 0.70) return false;
         if (Math.Abs(initial.OffsetX) > 1.5 || Math.Abs(initial.OffsetY) > 2)
             throw new InvalidOperationException("请保持角色静止，松开鼠标后再开始。");
 
-        // Estimate local screen displacement per count from two independent offsets.
+        // These forward probes are part of lap one. Ignore static HUD features,
+        // but allow small displacements to accumulate at low sensitivity.
+        Show("正在检查画面响应");
         for (int probe = 4; probe <= 1024; probe *= 2)
         {
             MoveExact(origin + probe, Math.Min(speed, 500));
-            SceneMatch first = Settled();
-            if (Math.Abs(first.OffsetX) < 4) continue;
+            session.Wait(115);
+            SceneMatch moved = ReadFrame(true);
+            if (!moved.Reliable || Math.Abs(moved.OffsetX) < 3)
+            {
+                // A small change may register as zero. If we have already lost
+                // the reference, larger probes cannot recover it.
+                if (!moved.Reliable && probe >= 16)
+                {
+                    SceneMatch still = ReadFrame();
+                    if (!still.Reliable || Math.Abs(still.OffsetX) > 2) return false;
+                }
+                continue;
+            }
+            if (moved.Inliers < 7 || Math.Abs(moved.OffsetX) >= width * 0.15 ||
+                Math.Abs(moved.OffsetY) > height * 0.03) return false;
+            session.Wait(40);
+            SceneMatch first = ReadFrame(true);
+            if (!first.Reliable || first.Inliers < 7 ||
+                Math.Abs(first.OffsetX - moved.OffsetX) > 0.75 ||
+                Math.Abs(first.OffsetY - moved.OffsetY) > 1.5) return false;
+            matcher.KeepMovingFeatures();
             double estimate = Math.Abs(first.OffsetX) / probe;
             int extra = Math.Max(2, (int)Math.Round(12 / estimate));
             MoveExact(origin + probe + extra, Math.Min(speed, 500));
@@ -288,7 +201,7 @@ internal sealed class TurnScanner
                 double probeAngle = Math.Atan(Math.Abs(second.OffsetX) / focal);
                 expectedTurn = (probe + extra) * (2.0 * Math.PI / probeAngle);
             }
-            return;
+            return true;
         }
         throw new InvalidOperationException("未检测到有效的水平转动，请检查游戏是否接收模拟移动。");
     }
@@ -321,7 +234,7 @@ internal sealed class TurnScanner
         throw new InvalidOperationException("起点对齐未收敛，请选择更清晰的场景或改用手动测量。");
     }
 
-    private double ScanTurn()
+    private double ScanTurn(bool changedStart)
     {
         int startTime = session.TimeMs;
         int awayFrames = 0;
@@ -335,7 +248,8 @@ internal sealed class TurnScanner
         // both the absolute step limit and wall-clock timeout in every mode.
         int maxCounts = Math.Min(250000, (int)Math.Ceiling(screenSteps * (Zoomed ? 80 : 32)));
         if (expectedTurn > 0) maxCounts = Math.Min(maxCounts, (int)Math.Ceiling(expectedTurn * 1.5));
-        string phase = round > 3 ? "圈数偏差较大，正在重测" : "正在旋转，寻找起点";
+        string phase = round > 3 ? "圈数偏差较大，正在重测" :
+            changedStart ? "已换起点，正在转圈复核" : "正在转圈，匹配起点";
         int sameFrames = 0;
         long lastFingerprint = 0;
         int lastChangedAt = session.Position;
@@ -414,45 +328,38 @@ internal sealed class TurnScanner
 
     internal TurnResult Run()
     {
-        round = AutoPick ? 0 : 1;
-        origin = session.Position;
+        round = 0;
         expectedTurn = 0;
-        Show(AutoPick ? "准备自动寻找起点，请保持静止" : "正在记录起点，请保持静止", -1);
-        session.Wait(350);
-        if (AutoPick) matcher = PickLandmark();
-        else using (Bitmap reference = NextFrame())
+        try
         {
-            width = reference.Width;
-            height = reference.Height;
-            matcher = new SceneMatcher(reference, false, Zoomed);
-        }
-        using (matcher)
-        {
+            bool changedStart = PrepareStart();
             var samples = new List<int>();
             var scores = new List<double>();
-            try
+            for (round = 1; round <= 5; round++)
             {
-                for (round = 1; round <= 5; round++)
+                // The first origin precedes its calibration probes. Subsequent
+                // laps start at the aligned end of the preceding lap.
+                if (round > 1) origin = session.Position;
+                double confidence = ScanTurn(round == 1 && changedStart);
+                samples.Add(session.Position - origin);
+                scores.Add(confidence);
+                TurnResult result = ConsistentResult(samples, scores);
+                if (MatchesChanged != null)
                 {
-                    origin = session.Position;
-                    if (round == 1) Calibrate();
-                    double confidence = ScanTurn();
-                    samples.Add(session.Position - origin);
-                    scores.Add(confidence);
-                    TurnResult result = ConsistentResult(samples, scores);
-                    if (MatchesChanged != null)
-                    {
-                        int[] scoresSoFar = result != null ? (int[])result.Matches.Clone() :
-                            scores.GetRange(Math.Max(0, scores.Count - 3), Math.Min(3, scores.Count))
-                                  .ConvertAll(Percent).ToArray();
-                        MatchesChanged(scoresSoFar);
-                    }
-                    Show("本圈已完成", Percent(confidence));
-                    if (result != null) return result;
+                    int[] scoresSoFar = result != null ? (int[])result.Matches.Clone() :
+                        scores.GetRange(Math.Max(0, scores.Count - 3), Math.Min(3, scores.Count))
+                              .ConvertAll(Percent).ToArray();
+                    MatchesChanged(scoresSoFar);
                 }
-                throw new InvalidOperationException("复测结果差异较大，请换用静止、特征明显的场景。");
+                Show("本圈已完成", Percent(confidence));
+                if (result != null) return result;
             }
-            finally { session.Stop(); }
+            throw new InvalidOperationException("复测结果差异较大，请换用静止、特征明显的场景。");
+        }
+        finally
+        {
+            session.Stop();
+            if (matcher != null) matcher.Dispose();
         }
     }
 

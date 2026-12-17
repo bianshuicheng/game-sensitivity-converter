@@ -162,7 +162,7 @@ public sealed partial class Converter
         viewHint.Text=viewMode.SelectedIndex>0 ?
             "自动测量前先退出开镜。点击按键框录入按键，不同倍镜请分别命名。" :
             startMode.SelectedIndex==1 ? "站定并对准有明显细节的静止景物，松开鼠标后再开始。" :
-            "自动选点会水平转动，寻找稳定的画面。请保持角色静止，测量期间松开鼠标。";
+            "优先用当前画面，细节不足时才向右换点。测量时请站定并松开鼠标。";
     }
     void MakeLibraryPage()
     {
@@ -212,6 +212,7 @@ public sealed partial class Converter
         cancel.EnabledChanged+=delegate{heading.Text=cancel.Enabled?"测量状态":"开始测量";};
         nav[2].EnabledChanged+=delegate{load.Enabled=create.Enabled=nav[2].Enabled;};
         tips.SetToolTip(autoBegin,"切回游戏并按 F8，自动测量三圈。");
+        tips.SetToolTip(startMode,"按需换点会先检查当前画面，无法跟踪时最多向右换 3 次。仅用当前画面时不换点。");
         tips.SetToolTip(countdownBegin,"选择游戏窗口，切回游戏 3 秒后自动开始。");
         tips.SetToolTip(begin,"自行切换视角。轻点 F6 / F7 微调，长按加速。转满一圈后按 F9 保存。");
         tips.SetToolTip(viewKey,"点击后按下一个键盘键、鼠标右键、中键或侧键。按 Esc 取消录入。");

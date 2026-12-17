@@ -7,7 +7,6 @@ using System.Runtime.InteropServices;
 internal sealed class SceneMatch
 {
     public double OffsetX, OffsetY, Confidence, Curvature;
-    public double Coverage;
     public int Inliers;
     public bool Reliable;
 }
@@ -321,7 +320,6 @@ internal sealed class SceneMatcher : IDisposable
         result.OffsetY = sy / total;
         result.Curvature = curvature;
         result.Inliers = count;
-        result.Coverage = (right - left) / width * ((bottom - top) / height);
         double support = (double)count / features.Count;
         result.Confidence = Math.Min(1, total / count * (0.5 + 0.5 * Math.Min(1, support / 0.75)));
         result.Reliable = count >= 5 && support >= 0.30 && result.Confidence >= 0.53 &&

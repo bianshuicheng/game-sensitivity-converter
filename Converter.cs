@@ -86,7 +86,7 @@ public sealed partial class Converter : Form
         speed.Items.AddRange(new string[] { "慢   125 步/秒", "中   500 步/秒", "快   1500 步/秒" });
         speed.SelectedIndexChanged += delegate { if (!updating) dirty = true; };
         viewMode.Items.AddRange(new object[] { "普通视角", "开镜 · 长按", "开镜 · 按一下切换" });
-        startMode.Items.AddRange(new object[] { "自动选点", "使用当前画面" });
+        startMode.Items.AddRange(new object[] { "按需换点", "仅用当前画面" });
         viewMode.SelectedIndexChanged += delegate { SwitchView(); };
         startMode.SelectedIndexChanged += delegate { UpdateHint(); };
         gameName.TextChanged += delegate { if (!fillingEditor) RefreshWriteHint(); };

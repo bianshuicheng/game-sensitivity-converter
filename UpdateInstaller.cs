@@ -1,4 +1,5 @@
 using System;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Reflection;
@@ -10,6 +11,8 @@ internal static class UpdateInstaller
 {
     const string SessionKey = "SENSITIVITY_CONVERTER_UPDATE_SESSION";
     const string Prefix = @"Local\SensitivityConverter.Update.";
+    const int StartupTimeoutMs = 30000;
+    const int ExitTimeoutMs = 5000;
     static readonly string ProgramPath = Assembly.GetExecutingAssembly().Location;
 
     internal static bool Restarting { get { return Environment.GetEnvironmentVariable(SessionKey) != null; } }
@@ -43,6 +46,37 @@ internal static class UpdateInstaller
 
     static string BackupPath(string session) { return ProgramPath + "." + session + ".bak"; }
 
+    static void WaitForStartup(Process child, EventWaitHandle ready)
+    {
+        if (child == null) throw new IOException("无法启动新版程序。");
+        var clock = Stopwatch.StartNew();
+        while (!child.HasExited)
+        {
+            long remaining = StartupTimeoutMs - clock.ElapsedMilliseconds;
+            if (remaining <= 0) break;
+            if (!ready.WaitOne((int)Math.Min(100, remaining))) continue;
+            if (child.HasExited) break;
+            if (clock.ElapsedMilliseconds < StartupTimeoutMs) return;
+            break;
+        }
+        throw new IOException(clock.ElapsedMilliseconds >= StartupTimeoutMs
+            ? "新版启动确认超时。" : "新版未能正常启动或读取游戏记录。");
+    }
+
+    // Keep the original process handle. Never look up a process by name or a reused PID.
+    static void StopUnconfirmedChild(Process child)
+    {
+        if (child == null || child.WaitForExit(0)) return;
+        Exception killError = null;
+        try { child.Kill(); }
+        catch (InvalidOperationException ex) { killError = ex; }
+        catch (Win32Exception ex) { killError = ex; }
+        // The child can exit between the check and Kill. Only a signaled process
+        // handle proves that termination has completed and the locks are gone.
+        if (!child.WaitForExit(ExitTimeoutMs))
+            throw new IOException("新版进程未能在限定时间内退出。", killError);
+    }
+
     static void ReplaceAndLaunch(UpdateRelease release, string staged)
     {
         string session = Guid.NewGuid().ToString("N");
@@ -50,31 +84,30 @@ internal static class UpdateInstaller
         using (var ready = new EventWaitHandle(false, EventResetMode.ManualReset, Prefix + session))
         using (var accepted = new EventWaitHandle(false, EventResetMode.ManualReset, Prefix + session + ".ok"))
         {
+            Process child = null;
             try
             {
                 File.Replace(staged, ProgramPath, backup);
-                // Hold the verified image read-only through CreateProcess.
+                // Keep the verified image read-only until startup confirmation.
                 using (var locked = new FileStream(ProgramPath, FileMode.Open, FileAccess.Read, FileShare.Read))
                 {
                     UpdateFeed.Verify(release, ProgramPath);
                     var start = new ProcessStartInfo(ProgramPath) {
                         UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(ProgramPath) };
                     start.EnvironmentVariables[SessionKey] = session;
-                    using (Process child = Process.Start(start))
-                    {
-                        var clock = Stopwatch.StartNew();
-                        while (child != null && !child.HasExited && clock.ElapsedMilliseconds < 30000)
-                        {
-                            if (!ready.WaitOne(100)) continue;
-                            accepted.Set();
-                            return;
-                        }
-                        throw new IOException("新版未能正常启动或读取游戏记录。");
-                    }
+                    child = Process.Start(start);
+                    WaitForStartup(child, ready);
                 }
+                if (!accepted.Set()) throw new IOException("无法确认新版启动。");
             }
             catch (Exception error)
             {
+                try { StopUnconfirmedChild(child); }
+                catch (Exception stopError)
+                {
+                    throw new IOException("无法确认新版进程已退出，已停止自动回退。请先关闭新版，再手动恢复旧版备份。\r\n" +
+                        backup, new AggregateException(error, stopError));
+                }
                 if (!File.Exists(backup)) throw;
                 // The backup is still mapped as this process's image. Windows
                 // allows copying it but cannot use it directly as replacement.
@@ -87,10 +120,18 @@ internal static class UpdateInstaller
                 }
                 catch (Exception restoreError)
                 {
-                    throw new IOException("无法自动恢复程序，请退出后将旧版备份恢复为原文件名。\r\n" + backup, restoreError);
+                    throw new IOException("无法自动恢复程序，请退出后将旧版备份恢复为原文件名。\r\n" + backup,
+                        new AggregateException(error, restoreError));
+                }
+                finally
+                {
+                    try { File.Delete(recovery); }
+                    catch (IOException) { }
+                    catch (UnauthorizedAccessException) { }
                 }
                 throw new IOException("已恢复原版本。" + error.Message, error);
             }
+            finally { if (child != null) child.Dispose(); }
         }
     }
 
